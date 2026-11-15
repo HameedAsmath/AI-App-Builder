@@ -15,4 +15,9 @@ class Project(Base):
     name: Mapped[str]
     sandbox_id: Mapped[str | None]
     preview_url: Mapped[str | None]
+
+    supabase_ref: Mapped[str | None]
+    supabase_url: Mapped[str | None]
+    supabase_key: Mapped[str | None]  # publishable key
+    
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())

@@ -5,6 +5,7 @@ from app.routes.auth import router as auth_router
 from app.routes.project import router as projects_router
 from app.routes.chat import router as chat_router
 from app.lib.config import get_settings
+from app.routes.supabase import router as supabase_router
 
 
 def create_app() -> FastAPI:
@@ -20,6 +21,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router, prefix="/api")
     app.include_router(projects_router, prefix="/api")
     app.include_router(chat_router, prefix="/api")
+    app.include_router(supabase_router, prefix="/api")
     return app
 
 

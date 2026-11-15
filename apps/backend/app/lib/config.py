@@ -18,6 +18,12 @@ class Settings(BaseSettings):
     agent_model: str = "claude-opus-5-5"
     e2b_api_key: str
 
+    supabase_client_id: str
+    supabase_client_secret: str
+    supabase_redirect_uri: str
+    supabase_region: str = "ap-south-1"
+    encryption_key: str
+
 
 @lru_cache
 def get_settings() -> Settings:

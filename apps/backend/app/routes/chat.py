@@ -60,7 +60,7 @@ async def chat(
     history.append({"role": "user", "content": body.message})
 
     return StreamingResponse(
-        stream_reply(project.id, project.sandbox_id, history), media_type="text/event-stream"
+        stream_reply(project.id, project.sandbox_id, history, user.id), media_type="text/event-stream"
     )
 
 
@@ -76,7 +76,7 @@ def text_of(chunk: AIMessageChunk) -> str:
     )
 
 
-async def stream_reply(project_id: uuid.UUID, sandbox_id: str | None, history: list[dict]):
+async def stream_reply(project_id: uuid.UUID, sandbox_id: str | None, history: list[dict], user_id: uuid.UUID):
     reply = ""
     try:
         # 1. Get the project's sandbox (new ones take ~1–2 minutes to set up)
@@ -97,7 +97,7 @@ async def stream_reply(project_id: uuid.UUID, sandbox_id: str | None, history: l
         yield sse({"type": "status", "text": "Thinking…"})
 
         # 2. Run the agent and stream its text and tool activity
-        async for chunk, _meta in build_agent(sandbox).astream({"messages": history}, stream_mode="messages"):
+        async for chunk, _meta in build_agent(sandbox, project_id, user_id).astream({"messages": history}, stream_mode="messages"):
             if not isinstance(chunk, AIMessageChunk):
                 continue
             for call in chunk.tool_call_chunks:
