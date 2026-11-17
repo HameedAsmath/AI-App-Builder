@@ -1,6 +1,7 @@
 import json
 import logging
 import uuid
+import asyncio
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
@@ -60,7 +61,8 @@ async def chat(
     history.append({"role": "user", "content": body.message})
 
     return StreamingResponse(
-        stream_reply(project.id, project.sandbox_id, history, user.id), media_type="text/event-stream"
+        with_heartbeat(stream_reply(project.id, project.sandbox_id, history, user.id)),
+        media_type="text/event-stream",
     )
 
 
@@ -75,6 +77,30 @@ def text_of(chunk: AIMessageChunk) -> str:
         b.get("text", "") for b in chunk.content if isinstance(b, dict) and b.get("type") == "text"
     )
 
+async def with_heartbeat(events, every: int = 10): # every 10 sec just to ping the browser to make the connection alive
+    """Pass events through; send an SSE comment when nothing happened for `every` seconds."""
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def pump():
+        try:
+            async for event in events:
+                await queue.put(event)
+        finally:
+            await queue.put(None)  # signals the end
+
+    task = asyncio.create_task(pump())
+    try:
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=every)
+            except asyncio.TimeoutError:
+                yield ": ping\n\n"  # comment line; the browser ignores it
+                continue
+            if event is None:
+                break
+            yield event
+    finally:
+        task.cancel()
 
 async def stream_reply(project_id: uuid.UUID, sandbox_id: str | None, history: list[dict], user_id: uuid.UUID):
     reply = ""

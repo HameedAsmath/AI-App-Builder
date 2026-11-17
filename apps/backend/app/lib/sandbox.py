@@ -7,15 +7,12 @@ from app.lib.config import get_settings
 APP_DIR = "/home/user/app"
 PORT = 3000
 LIFETIME = 60 * 60  # sandbox stays alive 1 hour after last use
+TEMPLATE = "loveable-nextjs"
 
 
 def _create() -> Sandbox:
-    """New sandbox: scaffold a Next.js app and start the dev server."""
-    sb = Sandbox.create(api_key=get_settings().e2b_api_key, timeout=LIFETIME)
-    sb.commands.run("npx --yes create-next-app@latest app --yes", cwd="/home/user", timeout=600)
-    # background=True → keeps running after this call returns
-    sb.commands.run(f"npx next dev -H 0.0.0.0 -p {PORT}", cwd=APP_DIR, background=True)
-    return sb
+    """New sandbox from our template: Next.js is installed and `next dev` is already running."""
+    return Sandbox.create(template=TEMPLATE, api_key=get_settings().e2b_api_key, timeout=LIFETIME, network={"allow_public_traffic": True})
 
 
 def _connect(sandbox_id: str) -> Sandbox | None:

@@ -24,6 +24,7 @@ Rules:
 - Read existing files before editing them.
 - Install packages with: cd /home/user/app && npm install <pkg>
 - Never start or restart the dev server.
+- Never remove allowedDevOrigins from next.config.ts (the preview needs it).
 
 Database (only if the app needs to save data):
 1. Call create_database (once). It writes NEXT_PUBLIC_SUPABASE_URL and
