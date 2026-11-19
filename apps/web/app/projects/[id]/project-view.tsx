@@ -8,8 +8,12 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 
-type Msg = { role: "user" | "assistant"; content: string };
 type Project = { id: string; name: string; preview_url: string | null };
+type Todo = {
+  content: string;
+  status: "pending" | "in_progress" | "completed";
+};
+type Msg = { role: "user" | "assistant"; content: string; steps?: string[] };
 
 export function ProjectView() {
   const { id } = useParams<{ id: string }>();
@@ -19,10 +23,12 @@ export function ProjectView() {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
+  const [waking, setWaking] = useState(true);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [supabaseConnected, setSupabaseConnected] = useState<boolean | null>(
     null,
   );
+  const [plan, setPlan] = useState<Todo[]>([]);
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
   // Load project + chat history
@@ -33,7 +39,6 @@ export function ProjectView() {
     api<Project>(`/projects/${id}`)
       .then((p) => {
         setProject(p);
-        setPreviewUrl(p.preview_url);
       })
       .catch(() => router.push("/projects"));
     api<Msg[]>(`/projects/${id}/messages`)
@@ -41,11 +46,29 @@ export function ProjectView() {
       .catch(() => {});
   }, [id, router]);
 
+  // Wake the sandbox when the project opens
+  useEffect(() => {
+    api<{ preview_url: string }>(`/projects/${id}/sandbox`, { method: "POST" })
+      .then((r) => setPreviewUrl(r.preview_url))
+      .catch(() => {})
+      .finally(() => setWaking(false));
+  }, [id]);
+
   function appendToLast(text: string) {
     setMessages((prev) => {
       const copy = [...prev];
       const last = copy[copy.length - 1];
       copy[copy.length - 1] = { ...last, content: last.content + text };
+      return copy;
+    });
+  }
+
+  // Add a step line ("Editing app/page.tsx") to the last assistant message
+  function addStep(text: string) {
+    setMessages((prev) => {
+      const copy = [...prev];
+      const last = copy[copy.length - 1];
+      copy[copy.length - 1] = { ...last, steps: [...(last.steps ?? []), text] };
       return copy;
     });
   }
@@ -61,6 +84,7 @@ export function ProjectView() {
 
     setInput("");
     setBusy(true);
+    setPlan([]);
     setMessages((prev) => [
       ...prev,
       { role: "user", content: text },
@@ -94,6 +118,8 @@ export function ProjectView() {
         if (data.type === "status") setStatus(data.text);
         if (data.type === "preview") setPreviewUrl(data.url);
         if (data.type === "error") appendToLast(`\n\n⚠️ ${data.message}`);
+        if (data.type === "step") addStep(data.text);
+        if (data.type === "plan") setPlan(data.todos);
       }
     }
     setBusy(false);
@@ -139,15 +165,49 @@ export function ProjectView() {
                 Describe the app you want to build.
               </p>
             )}
-            {messages.map((m, i) => (
-              <div
-                key={i}
-                className={`whitespace-pre-wrap rounded-lg p-3 text-sm ${m.role === "user" ? "ml-8 bg-muted" : "mr-8 border"}`}
-              >
-                {m.content || "…"}
-              </div>
-            ))}
+            {messages.map((m, i) => {
+              const isLive = busy && i === messages.length - 1;
+              return (
+                <div
+                  key={i}
+                  className={`whitespace-pre-wrap rounded-lg p-3 text-sm ${m.role === "user" ? "ml-8 bg-muted" : "mr-8 border"}`}
+                >
+                  {m.steps && m.steps.length > 0 && (
+                    <ul className="mb-2 space-y-1 text-xs text-muted-foreground">
+                      {m.steps.map((s, j) => (
+                        <li key={j}>
+                          {isLive && j === m.steps!.length - 1 ? "⏳" : "✓"} {s}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {m.content || (m.steps?.length ? "" : "…")}
+                </div>
+              );
+            })}
           </div>
+
+          {busy && plan.length > 0 && (
+            <ul className="mt-2 space-y-1 border-t pt-2 text-xs">
+              {plan.map((t, i) => (
+                <li
+                  key={i}
+                  className={
+                    t.status === "completed"
+                      ? "text-muted-foreground line-through"
+                      : ""
+                  }
+                >
+                  {t.status === "completed"
+                    ? "☑"
+                    : t.status === "in_progress"
+                      ? "▶"
+                      : "☐"}{" "}
+                  {t.content}
+                </li>
+              ))}
+            </ul>
+          )}
 
           {status && (
             <p className="mt-2 text-xs text-muted-foreground">{status}</p>
@@ -158,9 +218,9 @@ export function ProjectView() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Create a todo application"
-              disabled={busy}
+              disabled={busy || waking}
             />
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={busy || waking}>
               {busy ? "…" : "Send"}
             </Button>
           </form>
@@ -180,7 +240,9 @@ export function ProjectView() {
             <iframe ref={iframeRef} src={previewUrl} className="flex-1" />
           ) : (
             <div className="flex flex-1 items-center justify-center text-muted-foreground">
-              Send a message to start building
+              {waking
+                ? "Waking up sandbox…"
+                : "Send a message to start building"}
             </div>
           )}
         </section>

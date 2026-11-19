@@ -24,6 +24,11 @@ class Settings(BaseSettings):
     supabase_region: str = "ap-south-1"
     encryption_key: str
 
+    r2_account_id: str
+    r2_access_key_id: str
+    r2_secret_access_key: str
+    r2_bucket: str = "loveable-projects"
+
 
 @lru_cache
 def get_settings() -> Settings:

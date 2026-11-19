@@ -1,0 +1,109 @@
+"""Keeps a project's sandbox in sync with its saved code in R2 (the source of truth)."""
+import asyncio
+import uuid
+
+from e2b import CommandExitException, Sandbox
+from sqlalchemy import update
+
+from app.lib.db import SessionLocal
+from app.lib.sandbox import APP_DIR, get_sandbox, preview_url
+from app.lib.storage import get_bundle, put_bundle
+from app.models import Project, ProjectVersion
+from collections import defaultdict
+
+BUNDLE = "/tmp/repo.bundle"
+GIT = "git -c user.name=Loveable -c user.email=agent@loveable.local"
+
+
+# --- Small blocking helpers (run in threads) ---
+
+def _sh(sb: Sandbox, cmd: str, timeout: int = 120) -> str:
+    return sb.commands.run(cmd, cwd=APP_DIR, timeout=timeout).stdout.strip()
+
+
+def _head(sb: Sandbox) -> str | None:
+    try:
+        return _sh(sb, "git rev-parse HEAD")
+    except CommandExitException:
+        return None  # no repo or no commits yet
+
+
+def _ensure_repo(sb: Sandbox) -> None:
+    """Make sure the app folder is a git repo with at least one commit."""
+    if _head(sb) is None:
+        _sh(sb, f"git init -q -b main && {GIT} add -A && {GIT} commit -q -m 'Initial Next.js app'")
+
+
+def _restore(sb: Sandbox, bundle: bytes, sha: str, env: str | None) -> None:
+    """Replace the sandbox's code with the saved version. node_modules and .next are kept (git ignores them)."""
+    sb.files.write(BUNDLE, bundle)
+    _sh(sb, f"rm -rf .git && git init -q -b main"
+            f" && git fetch -q {BUNDLE} '+refs/heads/*:refs/remotes/saved/*'"
+            f" && git reset -q --hard {sha} && git clean -fdq")
+    _sh(sb, "npm install --no-audit --no-fund", timeout=600)  # fast if nothing changed
+    if env:
+        sb.files.write(f"{APP_DIR}/.env.local", env)
+
+
+def _commit_and_bundle(sb: Sandbox, message: str) -> tuple[str, bytes] | None:
+    """Commit all changes and pack the repo into one file. None if nothing changed."""
+    _ensure_repo(sb)
+    if not _sh(sb, "git status --porcelain"):
+        return None
+    sb.files.write("/tmp/commit_msg", message)  # via file: no quoting problems
+    _sh(sb, f"{GIT} add -A && {GIT} commit -q -F /tmp/commit_msg")
+    sha = _sh(sb, "git rev-parse HEAD")
+    _sh(sb, f"git bundle create -q {BUNDLE} --all")
+    return sha, bytes(sb.files.read(BUNDLE, format="bytes"))
+
+
+def _env_for(project: Project) -> str | None:
+    if not project.supabase_url:
+        return None
+    return (f"NEXT_PUBLIC_SUPABASE_URL={project.supabase_url}\n"
+            f"NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY={project.supabase_key}\n")
+
+
+# --- Public API ---
+
+_locks: defaultdict[uuid.UUID, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+async def ensure_workspace(project_id: uuid.UUID) -> Sandbox:
+    """Return a running sandbox whose code matches the latest saved version."""
+    async with _locks[project_id]:
+        async with SessionLocal() as db:
+            project = await db.get(Project, project_id)
+
+    sb = await get_sandbox(project.sandbox_id)
+
+    if project.head_sha:
+        if await asyncio.to_thread(_head, sb) != project.head_sha:  # new or out-of-sync sandbox
+            bundle = await asyncio.to_thread(get_bundle, project_id)
+            if bundle:
+                await asyncio.to_thread(_restore, sb, bundle, project.head_sha, _env_for(project))
+    else:
+        await asyncio.to_thread(_ensure_repo, sb)
+
+    if sb.sandbox_id != project.sandbox_id:  # remember the new sandbox
+        async with SessionLocal() as db:
+            await db.execute(
+                update(Project).where(Project.id == project_id)
+                .values(sandbox_id=sb.sandbox_id, preview_url=preview_url(sb))
+            )
+            await db.commit()
+    return sb
+
+
+async def save_workspace(project_id: uuid.UUID, sb: Sandbox, message: str) -> str | None:
+    """Commit the agent's changes and save them to R2. Returns the new commit sha."""
+    result = await asyncio.to_thread(_commit_and_bundle, sb, message[:200])
+    if not result:
+        return None
+    sha, bundle = result
+
+    await asyncio.to_thread(put_bundle, project_id, bundle)  # 1. upload first…
+    async with SessionLocal() as db:                         # 2. …then move the pointer
+        await db.execute(update(Project).where(Project.id == project_id).values(head_sha=sha))
+        db.add(ProjectVersion(project_id=project_id, sha=sha, message=message[:200]))
+        await db.commit()
+    return sha

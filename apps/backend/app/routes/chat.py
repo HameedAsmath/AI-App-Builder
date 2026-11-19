@@ -6,16 +6,21 @@ import asyncio
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessageChunk
+from langchain_core.messages import AIMessage, AIMessageChunk
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.lib.agent import build_agent
 from app.lib.auth import get_current_user
 from app.lib.db import SessionLocal, get_session
-from app.lib.sandbox import get_sandbox, preview_url
-from app.models import Message, Project, User
+from app.lib.sandbox import preview_url
+from app.lib.workspace import ensure_workspace, save_workspace
+
+from app.models import Message, User
 from app.routes.project import get_own_project
+from app.lib.sandbox import APP_DIR
+
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["chat"])
 logger = logging.getLogger(__name__)
@@ -61,8 +66,12 @@ async def chat(
     history.append({"role": "user", "content": body.message})
 
     return StreamingResponse(
-        with_heartbeat(stream_reply(project.id, project.sandbox_id, history, user.id)),
+        with_heartbeat(stream_reply(project.id, history, user.id)),
         media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",  # no-transform = don't gzip/buffer
+            "X-Accel-Buffering": "no",                   # same, for nginx later in prod
+        },
     )
 
 
@@ -102,40 +111,61 @@ async def with_heartbeat(events, every: int = 10): # every 10 sec just to ping t
     finally:
         task.cancel()
 
-async def stream_reply(project_id: uuid.UUID, sandbox_id: str | None, history: list[dict], user_id: uuid.UUID):
+async def stream_reply(project_id: uuid.UUID, history: list[dict], user_id: uuid.UUID):
     reply = ""
+    sandbox = None
     try:
-        # 1. Get the project's sandbox (new ones take ~1–2 minutes to set up)
-        yield sse({"type": "status", "text": "Starting sandbox…"})
-        sandbox = await get_sandbox(sandbox_id)
-        url = preview_url(sandbox)
-
-        if sandbox.sandbox_id != sandbox_id:  # new sandbox → remember it
-            async with SessionLocal() as db:
-                await db.execute(
-                    update(Project)
-                    .where(Project.id == project_id)
-                    .values(sandbox_id=sandbox.sandbox_id, preview_url=url)
-                )
-                await db.commit()
-
-        yield sse({"type": "preview", "url": url})
+        # 1. Sandbox with the latest saved code
+        yield sse({"type": "status", "text": "Loading project…"})
+        sandbox = await ensure_workspace(project_id)
+        yield sse({"type": "preview", "url": preview_url(sandbox)})
         yield sse({"type": "status", "text": "Thinking…"})
 
-        # 2. Run the agent and stream its text and tool activity
-        async for chunk, _meta in build_agent(sandbox, project_id, user_id).astream({"messages": history}, stream_mode="messages"):
-            if not isinstance(chunk, AIMessageChunk):
-                continue
-            for call in chunk.tool_call_chunks:
-                if call.get("name"):
-                    yield sse({"type": "status", "text": f"Running {call['name']}…"})
-            text = text_of(chunk)
-            if text:
-                reply += text
-                yield sse({"type": "token", "text": text})
+        # 2. Run the agent: "messages" = live text, "updates" = finished steps with full tool args
+        agent = build_agent(sandbox, project_id, user_id)
+        async for mode, data in agent.astream({"messages": history}, stream_mode=["messages", "updates"]):
+            if mode == "messages":
+                chunk, _meta = data
+                if not isinstance(chunk, AIMessageChunk):
+                    continue
+                # The tool name arrives first; its args are still streaming
+                for call in chunk.tool_call_chunks:
+                    if call.get("name"):
+                        yield sse({"type": "status", "text": "Writing code…" if call["name"] in ("write_file", "edit_file") else f"{describe(call['name'], None)}…"})
+                text = text_of(chunk)
+                if text:
+                    reply += text
+                    yield sse({"type": "token", "text": text})
+
+            else:  # "updates": a node finished. Pull out the full tool calls
+                for update in data.values():
+                    msgs = update.get("messages") if isinstance(update, dict) else None
+                    if not isinstance(msgs, list):
+                        continue
+                    for msg in msgs:
+                        if not isinstance(msg, AIMessage):
+                            continue
+                        if msg.content and reply and not reply.endswith("\n"):
+                            reply += "\n\n"  # separate text written before/after tool calls
+                            yield sse({"type": "token", "text": "\n\n"})
+                        for call in msg.tool_calls:
+                            if call["name"] == "write_todos":
+                                yield sse({"type": "plan", "todos": call["args"].get("todos", [])})
+                            label = describe(call["name"], call["args"])
+                            yield sse({"type": "step", "text": label}) # “Editing app/page.tsx”.
+                            yield sse({"type": "status", "text": f"{label}…"}) # [{content, status}]
     except Exception:
         logger.exception("Agent failed")
         yield sse({"type": "error", "message": "Agent failed"})
+
+    # 3. Save the code to R2, even after an error, so partial work isn't lost
+    if sandbox:
+        try:
+            yield sse({"type": "status", "text": "Saving…"})
+            await save_workspace(project_id, sandbox, history[-1]["content"])
+        except Exception:
+            logger.exception("Saving workspace failed")
+            yield sse({"type": "error", "message": "Could not save your files"})
 
     async with SessionLocal() as db:
         db.add(Message(project_id=project_id, role="assistant", content=reply or "(no reply)"))
@@ -143,3 +173,24 @@ async def stream_reply(project_id: uuid.UUID, sandbox_id: str | None, history: l
 
     yield sse({"type": "status", "text": ""})
     yield sse({"type": "done"})
+
+def _short(path: str | None) -> str:
+    """'/home/user/app/app/page.tsx' -> 'app/page.tsx'"""
+    return (path or "").removeprefix(APP_DIR + "/") or "a file"
+
+
+def describe(name: str, args: dict | None) -> str:
+    """Human-friendly label for a tool call."""
+    args = args or {}
+    path = _short(args.get("file_path") or args.get("path"))
+    match name:
+        case "write_todos":       return "Planning"
+        case "ls" | "glob":       return "Exploring files"
+        case "grep":              return "Searching the code"
+        case "read_file":         return f"Reading {path}"
+        case "write_file":        return f"Creating {path}"
+        case "edit_file":         return f"Editing {path}"
+        case "execute":           return f"Running `{(args.get('command') or 'a command')[:60]}`"
+        case "create_database":   return "Creating the Supabase database"
+        case "run_sql_migration": return f"Running migration {args.get('name', '')}".strip()
+        case _:                   return f"Running {name}"

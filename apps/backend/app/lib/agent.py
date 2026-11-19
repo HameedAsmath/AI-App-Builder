@@ -25,6 +25,9 @@ Rules:
 - Install packages with: cd /home/user/app && npm install <pkg>
 - Never start or restart the dev server.
 - Never remove allowedDevOrigins from next.config.ts (the preview needs it).
+- For multi-step work, first call write_todos with a short plan, and update it as you finish steps.
+- Before each group of actions, write ONE short sentence telling the user what you're about to do
+  (e.g. "Setting up the database table for todos."). Keep it brief, no code in chat.
 
 Database (only if the app needs to save data):
 1. Call create_database (once). It writes NEXT_PUBLIC_SUPABASE_URL and

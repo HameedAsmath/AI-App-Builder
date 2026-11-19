@@ -19,5 +19,7 @@ class Project(Base):
     supabase_ref: Mapped[str | None]
     supabase_url: Mapped[str | None]
     supabase_key: Mapped[str | None]  # publishable key
+
+    head_sha: Mapped[str | None]  # latest saved commit; its bundle is in R2
     
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())

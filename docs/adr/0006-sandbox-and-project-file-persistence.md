@@ -52,3 +52,18 @@ Sandbox filesystems disappear when sandboxes expire or are terminated.
 * Storing file contents in PostgreSQL does not scale to large or binary
   assets; migration to R2 is planned.
 * Milestone 1 has no version history: each run overwrites the saved files.
+
+## Update (2026-11-17): Git + Cloudflare R2
+
+- Each project's code is a git repo. After every agent run we commit, create a
+  `git bundle --all`, and store it in R2 at `projects/{id}/repo.bundle`.
+- R2 is the single source of truth; `projects.head_sha` points at the current commit;
+  `project_versions` records one row per agent turn.
+- The sandbox is a disposable working copy: on open or before a run, if its HEAD differs
+  from `head_sha`, the bundle is restored into it.
+- Save order: upload to R2 first, then update `head_sha` (a failed upload never moves the pointer).
+- `.env.local` is never committed; it is rebuilt from the project's Supabase fields.
+- Considered and rejected: storing code in the user's Supabase Storage (not every app has
+  Supabase, needs a secret key, user can delete or pause it). Industry tools (Replit, Lovable,
+  v0) also keep code in platform-owned storage.
+- Known limits: reverting code does not revert database migrations; no per-project run lock yet.

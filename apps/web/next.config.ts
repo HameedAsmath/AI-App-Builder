@@ -10,6 +10,9 @@ const nextConfig: NextConfig = {
       },
     ];
   },
+  experimental: {
+    proxyTimeout: 300_000, // 5 min: sandbox restore + npm install can be slow
+  },
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

@@ -10,7 +10,20 @@ from app.lib.auth import get_current_user
 from app.lib.db import get_session
 from app.models import Project, User
 
+from app.lib.sandbox import preview_url
+from app.lib.workspace import ensure_workspace
+
+
 router = APIRouter(prefix="/projects", tags=["projects"])
+
+@router.post("/{project_id}/sandbox")
+async def wake_sandbox(
+    project_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_session)
+) -> dict[str, str]:
+    """Called when a project is opened: reconnect, or restore the code into a new sandbox."""
+    await get_own_project(project_id, user, db)
+    sb = await ensure_workspace(project_id)
+    return {"preview_url": preview_url(sb)}
 
 
 class ProjectCreate(BaseModel):
