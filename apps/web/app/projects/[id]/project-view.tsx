@@ -54,6 +54,35 @@ export function ProjectView() {
       .finally(() => setWaking(false));
   }, [id]);
 
+  // Detect an expired sandbox: check every 60s and when the tab becomes visible again
+  useEffect(() => {
+    if (busy || waking) return; // a chat or wake is already handling the sandbox
+
+    async function check() {
+      if (document.hidden) return;
+      const r = await api<{ alive: boolean }>(`/projects/${id}/sandbox`).catch(
+        () => null,
+      );
+      if (!r || r.alive) return;
+
+      // Dead → hide the iframe, show "Loading sandbox…", restore from R2
+      setWaking(true);
+      api<{ preview_url: string }>(`/projects/${id}/sandbox`, {
+        method: "POST",
+      })
+        .then((w) => setPreviewUrl(w.preview_url))
+        .catch(() => {})
+        .finally(() => setWaking(false));
+    }
+
+    const timer = setInterval(check, 60_000);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [id, busy, waking]);
+
   function appendToLast(text: string) {
     setMessages((prev) => {
       const copy = [...prev];
@@ -236,13 +265,16 @@ export function ProjectView() {
               </Button>
             )}
           </div>
-          {previewUrl ? (
+          {waking ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 text-muted-foreground">
+              <span className="h-5 w-5 animate-spin rounded-full border-2 border-current border-t-transparent" />
+              Loading sandbox…
+            </div>
+          ) : previewUrl ? (
             <iframe ref={iframeRef} src={previewUrl} className="flex-1" />
           ) : (
             <div className="flex flex-1 items-center justify-center text-muted-foreground">
-              {waking
-                ? "Waking up sandbox…"
-                : "Send a message to start building"}
+              Send a message to start building
             </div>
           )}
         </section>

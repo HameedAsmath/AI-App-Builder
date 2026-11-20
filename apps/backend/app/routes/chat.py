@@ -123,7 +123,15 @@ async def stream_reply(project_id: uuid.UUID, history: list[dict], user_id: uuid
 
         # 2. Run the agent: "messages" = live text, "updates" = finished steps with full tool args
         agent = build_agent(sandbox, project_id, user_id)
-        async for mode, data in agent.astream({"messages": history}, stream_mode=["messages", "updates"]):
+        async for mode, data in agent.astream(
+            {"messages": history},
+            stream_mode=["messages", "updates"],
+            config={
+                "run_name": "chat",
+                "tags": [f"project:{project_id}"],
+                "metadata": {"project_id": str(project_id), "user_id": str(user_id)},
+            },
+        ):
             if mode == "messages":
                 chunk, _meta = data
                 if not isinstance(chunk, AIMessageChunk):

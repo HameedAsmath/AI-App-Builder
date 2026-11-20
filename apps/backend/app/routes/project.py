@@ -12,6 +12,8 @@ from app.models import Project, User
 
 from app.lib.sandbox import preview_url
 from app.lib.workspace import ensure_workspace
+from app.lib.sandbox import is_alive
+
 
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -24,6 +26,15 @@ async def wake_sandbox(
     await get_own_project(project_id, user, db)
     sb = await ensure_workspace(project_id)
     return {"preview_url": preview_url(sb)}
+
+
+@router.get("/{project_id}/sandbox")
+async def sandbox_status(
+    project_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_session)
+) -> dict[str, bool]:
+    """Is the project's sandbox still running? The page polls this to detect expiry."""
+    project = await get_own_project(project_id, user, db)
+    return {"alive": await is_alive(project.sandbox_id)}
 
 
 class ProjectCreate(BaseModel):

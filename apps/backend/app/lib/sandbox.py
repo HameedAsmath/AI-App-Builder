@@ -1,6 +1,8 @@
 import asyncio
 
 from e2b import Sandbox
+from e2b.exceptions import SandboxNotFoundException
+
 
 from app.lib.config import get_settings
 
@@ -36,3 +38,18 @@ async def get_sandbox(sandbox_id: str | None) -> Sandbox:
 
 def preview_url(sb: Sandbox) -> str:
     return f"https://{sb.get_host(PORT)}"
+
+
+def _is_alive(sandbox_id: str) -> bool:
+    try:
+        info = Sandbox.get_info(sandbox_id, api_key=get_settings().e2b_api_key)
+        return info.state == "running"
+    except SandboxNotFoundException:
+        return False  # expired or killed
+
+
+async def is_alive(sandbox_id: str | None) -> bool:
+    """Cheap check: does this sandbox still exist? Does NOT extend its lifetime."""
+    if not sandbox_id:
+        return False
+    return await asyncio.to_thread(_is_alive, sandbox_id)

@@ -6,6 +6,11 @@ from app.routes.project import router as projects_router
 from app.routes.chat import router as chat_router
 from app.lib.config import get_settings
 from app.routes.supabase import router as supabase_router
+from pathlib import Path
+from dotenv import load_dotenv
+
+# LangSmith reads its settings from os.environ, so load .env into it just for langsmith to work
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 
 def create_app() -> FastAPI:
