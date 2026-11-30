@@ -5,7 +5,6 @@ import asyncio
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
-from langchain_core.messages import AIMessageChunk
 from langchain_core.messages import AIMessage, AIMessageChunk
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -21,6 +20,8 @@ from app.routes.project import get_own_project
 from app.lib.sandbox import APP_DIR
 from app.lib.memory import load_memories, memory_context, remember_in_background
 from app.lib.workspace import ensure_workspace, read_notes, save_workspace
+from app.lib.background import run_in_background
+from app.lib.summary import HARD_CAP, maybe_summarize
 
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["chat"])
@@ -28,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 
 class ChatBody(BaseModel):
-    message: str = Field(min_length=1)
+    message: str = Field(min_length=1, max_length=20_000)
 
 
 class MessageOut(BaseModel):
@@ -57,17 +58,21 @@ async def chat(
 ) -> StreamingResponse:
     project = await get_own_project(project_id, user, db)
 
+    # Only messages not yet covered by the summary (normally 20–30), hard-capped
     rows = await db.scalars(
-        select(Message).where(Message.project_id == project_id).order_by(Message.created_at)
+        select(Message).where(Message.project_id == project_id)
+        .order_by(Message.created_at).offset(project.summarized_count)
     )
-    history = [{"role": m.role, "content": m.content} for m in rows]
+    history = [{"role": m.role, "content": m.content} for m in rows][-HARD_CAP:]
 
     db.add(Message(project_id=project_id, role="user", content=body.message))
     await db.commit()
     history.append({"role": "user", "content": body.message})
+    while history[0]["role"] != "user":  # the model needs the conversation to start with a user turn
+        history.pop(0)
 
     return StreamingResponse(
-        with_heartbeat(stream_reply(project.id, history, user.id)),
+        with_heartbeat(stream_reply(project.id, history, user.id, project.chat_summary)),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",  # no-transform = don't gzip/buffer
@@ -112,7 +117,7 @@ async def with_heartbeat(events, every: int = 10): # every 10 sec just to ping t
     finally:
         task.cancel()
 
-async def stream_reply(project_id: uuid.UUID, history: list[dict], user_id: uuid.UUID):
+async def stream_reply(project_id: uuid.UUID, history: list[dict], user_id: uuid.UUID, summary: str | None):
     reply = ""
     sandbox = None
     try:
@@ -125,7 +130,7 @@ async def stream_reply(project_id: uuid.UUID, history: list[dict], user_id: uuid
         # 2. Run the agent: "messages" = live text, "updates" = finished steps with full tool args
         memories = await load_memories(user_id)
         notes = await read_notes(sandbox)
-        agent = build_agent(sandbox, project_id, user_id, context=memory_context(memories, notes))
+        agent = build_agent(sandbox, project_id, user_id, context=memory_context(memories, notes, summary))
         async for mode, data in agent.astream(
             {"messages": history},
             stream_mode=["messages", "updates"],
@@ -185,6 +190,7 @@ async def stream_reply(project_id: uuid.UUID, history: list[dict], user_id: uuid
     # Learn user preferences in the background (doesn't slow the reply)
     if reply:
         remember_in_background(user_id, history[-5:] + [{"role": "assistant", "content": reply}])
+        run_in_background(maybe_summarize(project_id))  # fold old messages if the window is full
 
     yield sse({"type": "status", "text": ""})
     yield sse({"type": "done"})

@@ -51,8 +51,9 @@ def _commit_and_bundle(sb: Sandbox, message: str) -> tuple[str, bytes] | None:
     _ensure_repo(sb)
     if not _sh(sb, "git status --porcelain"):
         return None
-    sb.files.write("/tmp/commit_msg", message)  # via file: no quoting problems
-    _sh(sb, f"{GIT} add -A && {GIT} commit -q -F /tmp/commit_msg")
+    msg_file = "/home/user/.loveable_commit_msg"   # our own file, not shared /tmp
+    sb.files.write(msg_file, message)              # via file: no quoting problems
+    _sh(sb, f"{GIT} add -A && {GIT} commit -q -F {msg_file} && rm -f {msg_file}")
     sha = _sh(sb, "git rev-parse HEAD")
     _sh(sb, f"git bundle create -q {BUNDLE} --all")
     return sha, bytes(sb.files.read(BUNDLE, format="bytes"))

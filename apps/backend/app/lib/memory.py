@@ -13,6 +13,8 @@ from sqlalchemy import select
 from app.lib.config import get_settings
 from app.lib.db import SessionLocal
 from app.models import UserMemory
+from app.lib.background import run_in_background
+
 
 logger = logging.getLogger(__name__)
 MAX_MEMORIES = 50
@@ -61,7 +63,7 @@ async def load_memories(user_id: uuid.UUID) -> list[str]:
         return [r.content for r in rows]
 
 
-def memory_context(memories: list[str], notes: str) -> str:
+def memory_context(memories: list[str], notes: str, summary: str | None = None) -> str:
     """Text added to the system prompt."""
     parts = []
     if memories:
@@ -72,6 +74,8 @@ def memory_context(memories: list[str], notes: str) -> str:
         )
     if notes:
         parts.append("## Project notes (.loveable/notes.md)\n" + notes)
+    if summary:
+        parts.append("## Earlier in this conversation (summary)\n" + summary)
     return "\n\n".join(parts)
 
 
@@ -120,13 +124,5 @@ async def update_memories(user_id: uuid.UUID, conversation: list[dict]) -> None:
 
 _tasks: set[asyncio.Task] = set()
 
-
 def remember_in_background(user_id: uuid.UUID, conversation: list[dict]) -> None:
-    # Run memory extraction in the background without making the user wait
-    task = asyncio.create_task(update_memories(user_id, conversation))
-
-    # Keep track of the running task
-    _tasks.add(task)
-
-    # Remove the task from the set once it finishes
-    task.add_done_callback(_tasks.discard)
+    run_in_background(update_memories(user_id, conversation))

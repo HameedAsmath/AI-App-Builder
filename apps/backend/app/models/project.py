@@ -21,5 +21,8 @@ class Project(Base):
     supabase_key: Mapped[str | None]  # publishable key
 
     head_sha: Mapped[str | None]  # latest saved commit; its bundle is in R2
+
+    chat_summary: Mapped[str | None]  # summary of older messages no longer sent to the model
+    summarized_count: Mapped[int] = mapped_column(default=0, server_default="0")  # how many messages it covers
     
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
