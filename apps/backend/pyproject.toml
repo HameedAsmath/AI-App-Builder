@@ -16,6 +16,7 @@ dependencies = [
     "httpx>=0.28.1",
     "langchain-anthropic>=1.7.10",
     "langchain-e2b>=0.0.6",
+    "langmem>=0.0.30",
     "pydantic-settings>=2.16.2",
     "pydantic[email]>=2.14.3",
     "pyjwt>=2.15.1",

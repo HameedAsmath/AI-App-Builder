@@ -28,6 +28,10 @@ Rules:
 - For multi-step work, first call write_todos with a short plan, and update it as you finish steps.
 - Before each group of actions, write ONE short sentence telling the user what you're about to do
   (e.g. "Setting up the database table for todos."). Keep it brief, no code in chat.
+- Keep /home/user/app/.loveable/notes.md up to date: short bullet points about THIS app
+  (data model and Supabase tables, main features, design decisions, known limitations).
+  Update it at the end of any turn that changed these. Max ~60 lines. Never put secrets in it.
+- "User preferences" below are learned from past projects; follow them unless the user says otherwise.
 
 Database (only if the app needs to save data):
 1. Call create_database (once). It writes NEXT_PUBLIC_SUPABASE_URL and
@@ -40,7 +44,7 @@ Database (only if the app needs to save data):
 When done, briefly tell the user what you built."""
 
 
-def build_agent(sandbox: Sandbox, project_id: uuid.UUID, user_id: uuid.UUID):
+def build_agent(sandbox: Sandbox, project_id: uuid.UUID, user_id: uuid.UUID, context = ""):
     # Tools are defined inside build_agent so they know which project and user they belong to
 
     @tool
@@ -88,7 +92,7 @@ def build_agent(sandbox: Sandbox, project_id: uuid.UUID, user_id: uuid.UUID):
     model = ChatAnthropic(model=settings.agent_model, api_key=settings.anthropic_api_key, max_tokens=16000)
     return create_deep_agent(
         model=model,
-        system_prompt=SYSTEM_PROMPT,
+        system_prompt=SYSTEM_PROMPT + (f"\n\n{context}" if context else ""),
         tools=[create_database, run_sql_migration],
         backend=E2BSandbox(sandbox=sandbox),
     )

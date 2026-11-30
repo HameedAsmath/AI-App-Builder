@@ -15,11 +15,12 @@ from app.lib.agent import build_agent
 from app.lib.auth import get_current_user
 from app.lib.db import SessionLocal, get_session
 from app.lib.sandbox import preview_url
-from app.lib.workspace import ensure_workspace, save_workspace
 
 from app.models import Message, User
 from app.routes.project import get_own_project
 from app.lib.sandbox import APP_DIR
+from app.lib.memory import load_memories, memory_context, remember_in_background
+from app.lib.workspace import ensure_workspace, read_notes, save_workspace
 
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["chat"])
@@ -122,7 +123,9 @@ async def stream_reply(project_id: uuid.UUID, history: list[dict], user_id: uuid
         yield sse({"type": "status", "text": "Thinking…"})
 
         # 2. Run the agent: "messages" = live text, "updates" = finished steps with full tool args
-        agent = build_agent(sandbox, project_id, user_id)
+        memories = await load_memories(user_id)
+        notes = await read_notes(sandbox)
+        agent = build_agent(sandbox, project_id, user_id, context=memory_context(memories, notes))
         async for mode, data in agent.astream(
             {"messages": history},
             stream_mode=["messages", "updates"],
@@ -178,6 +181,10 @@ async def stream_reply(project_id: uuid.UUID, history: list[dict], user_id: uuid
     async with SessionLocal() as db:
         db.add(Message(project_id=project_id, role="assistant", content=reply or "(no reply)"))
         await db.commit()
+    
+    # Learn user preferences in the background (doesn't slow the reply)
+    if reply:
+        remember_in_background(user_id, history[-5:] + [{"role": "assistant", "content": reply}])
 
     yield sse({"type": "status", "text": ""})
     yield sse({"type": "done"})

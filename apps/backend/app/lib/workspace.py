@@ -1,6 +1,7 @@
 """Keeps a project's sandbox in sync with its saved code in R2 (the source of truth)."""
 import asyncio
 import uuid
+from collections import defaultdict
 
 from e2b import CommandExitException, Sandbox
 from sqlalchemy import update
@@ -9,7 +10,7 @@ from app.lib.db import SessionLocal
 from app.lib.sandbox import APP_DIR, get_sandbox, preview_url
 from app.lib.storage import get_bundle, put_bundle
 from app.models import Project, ProjectVersion
-from collections import defaultdict
+
 
 BUNDLE = "/tmp/repo.bundle"
 GIT = "git -c user.name=Loveable -c user.email=agent@loveable.local"
@@ -70,28 +71,32 @@ _locks: defaultdict[uuid.UUID, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 async def ensure_workspace(project_id: uuid.UUID) -> Sandbox:
     """Return a running sandbox whose code matches the latest saved version."""
-    async with _locks[project_id]:
+    async with _locks[project_id]:  # one connect/restore per project at a time
         async with SessionLocal() as db:
             project = await db.get(Project, project_id)
 
-    sb = await get_sandbox(project.sandbox_id)
+        sb = await get_sandbox(project.sandbox_id)
 
-    if project.head_sha:
-        if await asyncio.to_thread(_head, sb) != project.head_sha:  # new or out-of-sync sandbox
-            bundle = await asyncio.to_thread(get_bundle, project_id)
-            if bundle:
+        if project.head_sha:
+            if await asyncio.to_thread(_head, sb) != project.head_sha:  # new or out-of-sync sandbox
+                bundle = await asyncio.to_thread(get_bundle, project_id)
+                if bundle is None:
+                    # Never continue on the starter app: the next save would overwrite the real history
+                    raise RuntimeError(
+                        f"Saved code for project {project_id} (commit {project.head_sha}) not found in R2"
+                    )
                 await asyncio.to_thread(_restore, sb, bundle, project.head_sha, _env_for(project))
-    else:
-        await asyncio.to_thread(_ensure_repo, sb)
+        else:
+            await asyncio.to_thread(_ensure_repo, sb)
 
-    if sb.sandbox_id != project.sandbox_id:  # remember the new sandbox
-        async with SessionLocal() as db:
-            await db.execute(
-                update(Project).where(Project.id == project_id)
-                .values(sandbox_id=sb.sandbox_id, preview_url=preview_url(sb))
-            )
-            await db.commit()
-    return sb
+        if sb.sandbox_id != project.sandbox_id:  # remember the new sandbox
+            async with SessionLocal() as db:
+                await db.execute(
+                    update(Project).where(Project.id == project_id)
+                    .values(sandbox_id=sb.sandbox_id, preview_url=preview_url(sb))
+                )
+                await db.commit()
+        return sb
 
 
 async def save_workspace(project_id: uuid.UUID, sb: Sandbox, message: str) -> str | None:
@@ -107,3 +112,15 @@ async def save_workspace(project_id: uuid.UUID, sb: Sandbox, message: str) -> st
         db.add(ProjectVersion(project_id=project_id, sha=sha, message=message[:200]))
         await db.commit()
     return sha
+
+NOTES = f"{APP_DIR}/.loveable/notes.md"
+
+
+async def read_notes(sb: Sandbox) -> str:
+    """Project memory, stored in the repo so it's versioned and restored with the code."""
+    def _read() -> str:
+        try:
+            return sb.files.read(NOTES)
+        except Exception:
+            return ""  # no notes yet
+    return (await asyncio.to_thread(_read))[:8000]

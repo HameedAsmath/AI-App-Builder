@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     r2_secret_access_key: str
     r2_bucket: str = "loveable-projects"
 
+    memory_model: str = "claude-haiku-4-5"
+
 
 @lru_cache
 def get_settings() -> Settings:
