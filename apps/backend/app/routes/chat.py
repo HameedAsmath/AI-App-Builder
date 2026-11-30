@@ -130,9 +130,15 @@ async def stream_reply(project_id: uuid.UUID, history: list[dict], user_id: uuid
         # 2. Run the agent: "messages" = live text, "updates" = finished steps with full tool args
         memories = await load_memories(user_id)
         notes = await read_notes(sandbox)
-        agent = build_agent(sandbox, project_id, user_id, context=memory_context(memories, notes, summary))
+        context = memory_context(memories, notes, summary)
+        agent = build_agent(sandbox, project_id, user_id)
+        msgs = list(history)
+        if context:  # attach to the newest user message only; older turns stay identical → cache hits
+            last = msgs[-1]
+            msgs[-1] = {"role": "user",
+                "content": f"<context>\n{context}\n</context>\n\n{last['content']}"}
         async for mode, data in agent.astream(
-            {"messages": history},
+            {"messages": msgs},
             stream_mode=["messages", "updates"],
             config={
                 "run_name": "chat",
@@ -155,10 +161,10 @@ async def stream_reply(project_id: uuid.UUID, history: list[dict], user_id: uuid
 
             else:  # "updates": a node finished. Pull out the full tool calls
                 for update in data.values():
-                    msgs = update.get("messages") if isinstance(update, dict) else None
-                    if not isinstance(msgs, list):
+                    new_msgs = update.get("messages") if isinstance(update, dict) else None
+                    if not isinstance(new_msgs, list):
                         continue
-                    for msg in msgs:
+                    for msg in new_msgs:
                         if not isinstance(msg, AIMessage):
                             continue
                         if msg.content and reply and not reply.endswith("\n"):
