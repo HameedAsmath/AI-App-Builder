@@ -8,7 +8,13 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 
-type Project = { id: string; name: string; preview_url: string | null };
+type Project = {
+  id: string;
+  name: string;
+  preview_url: string | null;
+  published_url: string | null;
+  auth_enabled: boolean;
+};
 type Todo = {
   content: string;
   status: "pending" | "in_progress" | "completed";
@@ -153,6 +159,10 @@ export function ProjectView() {
     }
     setBusy(false);
     reloadPreview();
+    // The agent may have changed the project (e.g. turned on login) → refresh it
+    api<Project>(`/projects/${id}`)
+      .then(setProject)
+      .catch(() => {});
   }
 
   return (
@@ -181,6 +191,13 @@ export function ProjectView() {
           <span className="flex items-center gap-2 text-sm text-emerald-600">
             <span className="h-2 w-2 rounded-full bg-emerald-500" />
             Supabase connected
+            {/* Same OAuth flow again → new token (e.g. after adding scopes) */}
+            <a
+              href={`/api/supabase/connect?next=/projects/${id}`}
+              className="text-xs text-muted-foreground underline hover:text-foreground"
+            >
+              Reconnect
+            </a>
           </span>
         )}
       </header>
@@ -260,11 +277,35 @@ export function ProjectView() {
           <div className="flex items-center justify-between border-b px-4 py-2 text-xs text-muted-foreground">
             <span className="truncate">{previewUrl ?? "No preview yet"}</span>
             {previewUrl && (
-              <Button variant="ghost" size="sm" onClick={reloadPreview}>
-                Reload
-              </Button>
+              <div className="flex shrink-0 items-center gap-1">
+                {/* Full page outside the iframe: logins, Google sign-in, mobile testing */}
+                <a
+                  href={previewUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={buttonVariants({ variant: "ghost", size: "sm" })}
+                >
+                  Open ↗
+                </a>
+                <Button variant="ghost" size="sm" onClick={reloadPreview}>
+                  Reload
+                </Button>
+              </div>
             )}
           </div>
+          {project?.auth_enabled && previewUrl && !waking && (
+            <div className="border-b bg-amber-50 px-4 py-1.5 text-xs text-amber-900">
+              This app has login. Test sign-up and sign-in in a{" "}
+              <a
+                href={previewUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline"
+              >
+                new tab ↗
+              </a>
+            </div>
+          )}
           {waking ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-2 text-muted-foreground">
               <span className="h-5 w-5 animate-spin rounded-full border-2 border-current border-t-transparent" />

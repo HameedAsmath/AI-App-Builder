@@ -3,7 +3,7 @@ import logging
 import uuid
 import asyncio
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, AIMessageChunk
 from pydantic import BaseModel, Field
@@ -19,10 +19,10 @@ from app.models import Message, User
 from app.routes.project import get_own_project
 from app.lib.sandbox import APP_DIR
 from app.lib.memory import load_memories, memory_context, remember_in_background
-from app.lib.workspace import ensure_workspace, read_notes, save_workspace
+from app.lib.workspace import ensure_workspace, read_notes, save_workspace, run_locks
 from app.lib.background import run_in_background
 from app.lib.summary import HARD_CAP, maybe_summarize
-
+from app.lib.publish import progress
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["chat"])
 logger = logging.getLogger(__name__)
@@ -57,6 +57,9 @@ async def chat(
     db: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
     project = await get_own_project(project_id, user, db)
+
+    if run_locks[project_id].locked() or project_id in progress:
+        raise HTTPException(409, "Busy: wait for publishing or the current reply to finish")
 
     # Only messages not yet covered by the summary (normally 20–30), hard-capped
     rows = await db.scalars(
@@ -118,6 +121,17 @@ async def with_heartbeat(events, every: int = 10): # every 10 sec just to ping t
         task.cancel()
 
 async def stream_reply(project_id: uuid.UUID, history: list[dict], user_id: uuid.UUID, summary: str | None):
+    """Hold the project's run lock for the whole agent run."""
+    lock = run_locks[project_id]
+    if lock.locked():  # lost a race with another run
+        yield sse({"type": "error", "message": "Busy: wait for publishing or the current reply to finish"})
+        yield sse({"type": "done"})
+        return
+    async with lock:
+        async for event in _stream_reply(project_id, history, user_id, summary):
+            yield event
+
+async def _stream_reply(project_id: uuid.UUID, history: list[dict], user_id: uuid.UUID, summary: str | None):
     reply = ""
     sandbox = None
     try:

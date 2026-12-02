@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from app.lib.config import get_settings
 from app.lib.db import SessionLocal
-from app.models import SupabaseConnection
+from app.models import Project, SupabaseConnection
 
 API = "https://api.supabase.com"
 
@@ -137,3 +137,31 @@ async def create_supabase_project(token: str, name: str) -> dict:
 
 async def run_migration(token: str, ref: str, name: str, sql: str) -> None:
     await _api(token, "POST", f"/v1/projects/{ref}/database/migrations", json={"name": name, "query": sql})
+
+async def enable_email_auth(token: str, ref: str) -> None:
+    """Email + password login, no confirmation email (Supabase's built-in mailer is heavily rate-limited)."""
+    await _api(token, "PATCH", f"/v1/projects/{ref}/config/auth", json={
+        "external_email_enabled": True,
+        "mailer_autoconfirm": True,
+    })
+
+
+async def sync_auth_urls(project_id: uuid.UUID) -> None:
+    """Let auth redirects go to the current preview and the published site (exact URLs, no wildcards).
+    Called after setup_auth, a new sandbox, and a publish. Never raises: login works without it."""
+    try:
+        async with SessionLocal() as db:
+            p = await db.get(Project, project_id)
+        if not (p and p.auth_enabled and p.supabase_ref):
+            return
+        urls = [u.rstrip("/") for u in (p.published_url, p.preview_url) if u]
+        token = await get_access_token(p.user_id)
+        if not token or not urls:
+            return
+        await _api(token, "PATCH", f"/v1/projects/{p.supabase_ref}/config/auth", json={
+            "site_url": urls[0],                                # published site wins, else preview
+            "uri_allow_list": ",".join(f"{u}/**" for u in urls),
+        })
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("Syncing auth redirect URLs failed")

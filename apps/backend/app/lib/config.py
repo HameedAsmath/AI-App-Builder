@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     r2_secret_access_key: str
     r2_bucket: str = "loveable-projects"
 
+    vercel_token: str = ""
+    vercel_team_id: str = ""   # empty → personal account
+
     memory_model: str = "claude-haiku-4-5"
 
 

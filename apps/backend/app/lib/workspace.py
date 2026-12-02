@@ -10,6 +10,7 @@ from app.lib.db import SessionLocal
 from app.lib.sandbox import APP_DIR, get_sandbox, preview_url
 from app.lib.storage import get_bundle, put_bundle
 from app.models import Project, ProjectVersion
+from app.lib.supabase import sync_auth_urls
 
 
 BUNDLE = "/tmp/repo.bundle"
@@ -69,6 +70,7 @@ def _env_for(project: Project) -> str | None:
 # --- Public API ---
 
 _locks: defaultdict[uuid.UUID, asyncio.Lock] = defaultdict(asyncio.Lock)
+run_locks: defaultdict[uuid.UUID, asyncio.Lock] = defaultdict(asyncio.Lock)  # held for a whole chat run or publish
 
 async def ensure_workspace(project_id: uuid.UUID) -> Sandbox:
     """Return a running sandbox whose code matches the latest saved version."""
@@ -97,6 +99,8 @@ async def ensure_workspace(project_id: uuid.UUID) -> Sandbox:
                     .values(sandbox_id=sb.sandbox_id, preview_url=preview_url(sb))
                 )
                 await db.commit()
+                if project.auth_enabled:
+                    await sync_auth_urls(project_id)   # new preview URL
         return sb
 
 

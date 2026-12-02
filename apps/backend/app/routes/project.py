@@ -46,10 +46,11 @@ class ProjectOut(BaseModel):
     name: str
     preview_url: str | None
     created_at: datetime
+    auth_enabled: bool
 
 
 def to_out(p: Project) -> ProjectOut:
-    return ProjectOut(id=p.id, name=p.name, preview_url=p.preview_url, created_at=p.created_at)
+    return ProjectOut(id=p.id, name=p.name, preview_url=p.preview_url, created_at=p.created_at, auth_enabled=p.auth_enabled)
 
 
 # Load a project only if it belongs to this user; otherwise 404

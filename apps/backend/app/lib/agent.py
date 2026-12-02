@@ -1,5 +1,6 @@
 import asyncio
 import uuid
+from typing import Literal
 
 import httpx
 from deepagents import create_deep_agent
@@ -12,8 +13,9 @@ from sqlalchemy import update
 from app.lib.config import get_settings
 from app.lib.db import SessionLocal
 from app.lib.sandbox import APP_DIR
-from app.lib.supabase import create_supabase_project, get_access_token, run_migration
+from app.lib.supabase import create_supabase_project, enable_email_auth, get_access_token, run_migration, sync_auth_urls
 from app.models import Project
+from app.lib.recipes import load_recipe
 
 SYSTEM_PROMPT = """You are an expert Next.js engineer building the user's app.
 
@@ -31,16 +33,22 @@ Rules:
 - Keep /home/user/app/.loveable/notes.md up to date: short bullet points about THIS app
   (data model and Supabase tables, main features, design decisions, known limitations).
   Update it at the end of any turn that changed these. Max ~60 lines. Never put secrets in it.
-- "User preferences" below are learned from past projects; follow them unless the user says otherwise.
 - "User preferences" in the <context> block are learned from past projects; follow them unless the user says otherwise.
 
 Database (only if the app needs to save data):
 1. Call create_database (once). It writes NEXT_PUBLIC_SUPABASE_URL and
    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY into .env.local.
 2. Call run_sql_migration to create tables. Always enable row level security and add policies.
-   This app has no login yet, so allow the anon role to select/insert/update/delete.
+    If the app has no login, allow the anon role to select/insert/update/delete.
+    If it has login, follow the auth guide's policies instead.
 3. npm install @supabase/supabase-js, create lib/supabase.ts with createClient(url, key)
    using those env vars, and use it from client components.
+
+4.Login and roles (opt-in):
+- Most apps don't need login. Never add sign-up/login, user accounts or roles unless the user asks.
+  If the request implies private per-user data (e.g. "my private notes"), ask first.
+- To add login: create_database (if needed), then call setup_auth. It returns the guide; follow it exactly.
+- To add roles/admin: login must exist first. Call get_recipe("roles") and follow it exactly.
 
 When done, briefly tell the user what you built."""
 
@@ -89,11 +97,39 @@ def build_agent(sandbox: Sandbox, project_id: uuid.UUID, user_id: uuid.UUID):
         except httpx.HTTPStatusError as e:
             return f"Migration failed: {e.response.text}"  # the agent reads this and fixes its SQL
 
+
+    @tool
+    async def setup_auth() -> str:
+        """Turn on email + password login for this app. Only call when the user wants login/accounts. Returns the guide to follow."""
+        token = await get_access_token(user_id)
+        async with SessionLocal() as db:
+            project = await db.get(Project, project_id)
+        if not token or not project.supabase_ref:
+            return "No database yet. Call create_database first."
+        try:
+            await enable_email_auth(token, project.supabase_ref)
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code in (401, 403):
+                return ("Supabase did not allow changing login settings. Tell the user to click "
+                        "'Connect Supabase' again to grant permission, then ask again.")
+            return f"Could not enable login: {e.response.text}"
+        async with SessionLocal() as db:
+            await db.execute(update(Project).where(Project.id == project_id).values(auth_enabled=True))
+            await db.commit()
+        await sync_auth_urls(project_id)
+        return load_recipe("auth")
+
+    @tool
+    def get_recipe(topic: Literal["auth", "roles"]) -> str:
+        """Step-by-step guide for a feature. 'auth' = login (prefer setup_auth, which also enables it), 'roles' = admin/user roles."""
+        return load_recipe(topic)
+
+
     settings = get_settings()
     model = ChatAnthropic(model=settings.agent_model, api_key=settings.anthropic_api_key, max_tokens=16000)
     return create_deep_agent(
         model=model,
         system_prompt=SYSTEM_PROMPT,
-        tools=[create_database, run_sql_migration],
+        tools=[create_database, run_sql_migration, setup_auth, get_recipe],
         backend=E2BSandbox(sandbox=sandbox),
     )
