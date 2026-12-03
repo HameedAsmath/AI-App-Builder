@@ -1,20 +1,27 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import Link from "next/link";
 import { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { LogOutIcon } from "lucide-react";
+import { toast } from "sonner";
 
+import { Logo } from "@/components/logo";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
+import { nameFromPrompt, savePendingPrompt } from "@/lib/pending-prompt";
+import type { Project } from "@/lib/types";
 
-type Project = { id: string; name: string; created_at: string };
+import { NewProjectDialog } from "./_components/new-project-dialog";
+import { ProjectCard } from "./_components/project-card";
+import { PromptBox } from "./_components/prompt-box";
+import { SupabasePill } from "./_components/supabase-pill";
 
 export default function ProjectsPage() {
   const router = useRouter();
   const [projects, setProjects] = useState<Project[] | null>(null);
-  const [name, setName] = useState("");
 
   // Load projects; if not logged in, the API returns 401 → go to login
   useEffect(() => {
@@ -23,69 +30,135 @@ export default function ProjectsPage() {
       .catch(() => router.push("/login"));
   }, [router]);
 
-  async function createProject(e: React.FormEvent) {
-    e.preventDefault();
+  async function createProject(name: string) {
     const project = await api<Project>("/projects", {
       method: "POST",
       body: JSON.stringify({ name }),
     });
-    setProjects((prev) => [project, ...(prev ?? [])]);
-    setName("");
+    router.push(`/projects/${project.id}`);
+  }
+
+  // From the prompt box: create, remember the prompt, open → the workspace sends it
+  async function startFromPrompt(prompt: string) {
+    try {
+      const project = await api<Project>("/projects", {
+        method: "POST",
+        body: JSON.stringify({ name: nameFromPrompt(prompt) }),
+      });
+      savePendingPrompt(project.id, prompt);
+      router.push(`/projects/${project.id}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not create the project");
+    }
   }
 
   async function deleteProject(id: string) {
-    await api(`/projects/${id}`, { method: "DELETE" });
-    setProjects((prev) => prev?.filter((p) => p.id !== id) ?? null);
+    try {
+      await api(`/projects/${id}`, { method: "DELETE" });
+      setProjects((prev) => prev?.filter((p) => p.id !== id) ?? null);
+      toast.success("Project deleted");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not delete the project");
+      throw err;
+    }
   }
 
   async function logout() {
-    await api("/auth/logout", { method: "POST" });
+    await api("/auth/logout", { method: "POST" }).catch(() => {});
     router.push("/login");
   }
 
-  if (!projects) return <p className="p-8">Loading…</p>;
+  const live = projects?.filter((p) => p.published_url).length ?? 0;
 
   return (
-    <main className="mx-auto max-w-2xl space-y-6 p-8">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">Projects</h1>
-        <Button variant="outline" onClick={logout}>
-          Log out
-        </Button>
-      </div>
+    <div className="relative min-h-screen">
+      {/* Soft background glow */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[420px] bg-[radial-gradient(ellipse_at_top,color-mix(in_oklch,var(--color-violet-500)_14%,transparent),transparent_65%)]"
+      />
 
-      <form onSubmit={createProject} className="flex gap-2">
-        <Input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="New project name"
-          required
-        />
-        <Button type="submit">Create</Button>
-      </form>
+      <header className="sticky top-0 z-20 border-b bg-background/80 backdrop-blur">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
+          <Logo />
+          <div className="flex items-center gap-2">
+            <SupabasePill />
+            <ThemeToggle />
+            <Button variant="ghost" size="icon-sm" aria-label="Log out" onClick={logout}>
+              <LogOutIcon />
+            </Button>
+          </div>
+        </div>
+      </header>
 
-      {projects.length === 0 && (
-        <p className="text-muted-foreground">No projects yet.</p>
-      )}
+      <main className="mx-auto max-w-6xl px-4 pb-16 sm:px-6">
+        {/* Hero */}
+        <section className="py-12 text-center sm:py-16">
+          <motion.h1
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.3 }}
+            className="text-3xl font-semibold tracking-tight sm:text-4xl"
+          >
+            What will you build today?
+          </motion.h1>
+          <p className="mt-2 text-muted-foreground">Describe an app and watch it come to life.</p>
+          <div className="mt-8">
+            <PromptBox onStart={startFromPrompt} />
+          </div>
+        </section>
 
-      <div className="space-y-2">
-        {projects.map((p) => (
-          <Card key={p.id}>
-            <CardContent className="flex items-center justify-between py-4">
-              <Link href={`/projects/${p.id}`} className="hover:underline">
-                {p.name}
-              </Link>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => deleteProject(p.id)}
-              >
-                Delete
-              </Button>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-    </main>
+        {/* Projects */}
+        <section aria-labelledby="projects-heading">
+          <div className="mb-4 flex items-end justify-between gap-3">
+            <div>
+              <h2 id="projects-heading" className="text-lg font-semibold">
+                Your projects
+              </h2>
+              {projects && (
+                <p className="text-sm text-muted-foreground">
+                  {projects.length} project{projects.length === 1 ? "" : "s"}
+                  {live > 0 && ` · ${live} live`}
+                </p>
+              )}
+            </div>
+            <NewProjectDialog onCreate={createProject} />
+          </div>
+
+          {!projects ? (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {Array.from({ length: 6 }, (_, i) => (
+                <div key={i} className="overflow-hidden rounded-xl border">
+                  <Skeleton className="h-32 rounded-none" />
+                  <div className="space-y-2 p-4">
+                    <Skeleton className="h-4 w-2/3" />
+                    <Skeleton className="h-3 w-1/3" />
+                    <Skeleton className="h-8 w-full" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : projects.length === 0 ? (
+            <div className="rounded-xl border border-dashed px-6 py-14 text-center">
+              <div className="mx-auto mb-3 flex size-12 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-500/15 to-orange-400/15 text-2xl">
+                ✨
+              </div>
+              <p className="font-medium">No projects yet</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Type an idea above to create your first app.
+              </p>
+            </div>
+          ) : (
+            <motion.div layout className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <AnimatePresence initial={true}>
+                {projects.map((p, i) => (
+                  <ProjectCard key={p.id} project={p} index={i} onDelete={deleteProject} />
+                ))}
+              </AnimatePresence>
+            </motion.div>
+          )}
+        </section>
+      </main>
+    </div>
   );
 }

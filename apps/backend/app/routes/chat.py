@@ -5,7 +5,7 @@ import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from langchain_core.messages import AIMessage, AIMessageChunk
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +26,8 @@ from app.lib.publish import progress
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["chat"])
 logger = logging.getLogger(__name__)
+
+FILE_TOOLS = ("write_file", "edit_file")  # their arguments are streamed to the Code tab
 
 
 class ChatBody(BaseModel):
@@ -146,6 +148,8 @@ async def _stream_reply(project_id: uuid.UUID, history: list[dict], user_id: uui
         notes = await read_notes(sandbox)
         context = memory_context(memories, notes, summary)
         agent = build_agent(sandbox, project_id, user_id)
+        live_tools: dict[int, str] = {}   # content-block index → file tool whose args are streaming
+        file_calls: dict[str, tuple[str, str]] = {}  # tool_call_id → (tool, path), until the tool has run
         msgs = list(history)
         if context:  # attach to the newest user message only; older turns stay identical → cache hits
             last = msgs[-1]
@@ -166,8 +170,17 @@ async def _stream_reply(project_id: uuid.UUID, history: list[dict], user_id: uui
                     continue
                 # The tool name arrives first; its args are still streaming
                 for call in chunk.tool_call_chunks:
+                    index = call.get("index")
                     if call.get("name"):
-                        yield sse({"type": "status", "text": "Writing code…" if call["name"] in ("write_file", "edit_file") else f"{describe(call['name'], None)}…"})
+                        yield sse({"type": "status", "text": "Writing code…" if call["name"] in FILE_TOOLS else f"{describe(call['name'], None)}…"})
+                        if call["name"] in FILE_TOOLS:
+                            live_tools[index] = call["name"]
+                            yield sse({"type": "file_start", "index": index, "tool": call["name"]})
+                        else:
+                            live_tools.pop(index, None)
+                    # Partial JSON of the file tool's args (file_path, content / new_string) for live code
+                    if call.get("args") and index in live_tools:
+                        yield sse({"type": "file_delta", "index": index, "args": call["args"]})
                 text = text_of(chunk)
                 if text:
                     reply += text
@@ -179,12 +192,21 @@ async def _stream_reply(project_id: uuid.UUID, history: list[dict], user_id: uui
                     if not isinstance(new_msgs, list):
                         continue
                     for msg in new_msgs:
+                        # A file tool has run → the file on disk is updated
+                        if isinstance(msg, ToolMessage) and msg.tool_call_id in file_calls:
+                            tool, path = file_calls.pop(msg.tool_call_id)
+                            yield sse({"type": "file_done", "tool": tool, "path": path})
+                            continue
                         if not isinstance(msg, AIMessage):
                             continue
                         if msg.content and reply and not reply.endswith("\n"):
                             reply += "\n\n"  # separate text written before/after tool calls
                             yield sse({"type": "token", "text": "\n\n"})
+                        live_tools.clear()  # this model call finished streaming
                         for call in msg.tool_calls:
+                            if call["name"] in FILE_TOOLS and call.get("id"):
+                                path = (call["args"].get("file_path") or "").removeprefix(APP_DIR + "/")
+                                file_calls[call["id"]] = (call["name"], path)
                             if call["name"] == "write_todos":
                                 yield sse({"type": "plan", "todos": call["args"].get("todos", [])})
                             label = describe(call["name"], call["args"])
