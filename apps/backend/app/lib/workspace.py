@@ -1,12 +1,12 @@
 """Keeps a project's sandbox in sync with its saved code in R2 (the source of truth)."""
 import asyncio
 import uuid
-from collections import defaultdict
 
 from e2b import CommandExitException, Sandbox
 from sqlalchemy import update
 
 from app.lib.db import SessionLocal
+from app.lib.redis import get_redis
 from app.lib.sandbox import APP_DIR, get_sandbox, preview_url
 from app.lib.storage import get_bundle, put_bundle
 from app.models import Project, ProjectVersion
@@ -69,12 +69,13 @@ def _env_for(project: Project) -> str | None:
 
 # --- Public API ---
 
-_locks: defaultdict[uuid.UUID, asyncio.Lock] = defaultdict(asyncio.Lock)
-run_locks: defaultdict[uuid.UUID, asyncio.Lock] = defaultdict(asyncio.Lock)  # held for a whole chat run or publish
+LOCK_TTL = 900  # seconds; a lock whose process died frees itself after this (npm install can take ~10 min)
+
 
 async def ensure_workspace(project_id: uuid.UUID) -> Sandbox:
     """Return a running sandbox whose code matches the latest saved version."""
-    async with _locks[project_id]:  # one connect/restore per project at a time
+    # One connect/restore per project at a time, across the API and every worker (a Redis lock)
+    async with get_redis().lock(f"lock:workspace:{project_id}", timeout=LOCK_TTL, blocking_timeout=LOCK_TTL):
         async with SessionLocal() as db:
             project = await db.get(Project, project_id)
 

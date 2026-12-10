@@ -10,6 +10,7 @@ from langchain_core.tools import tool
 from langchain_e2b import E2BSandbox
 from sqlalchemy import update
 
+from app.lib.checkpoint import ToolResultCache, get_checkpointer
 from app.lib.config import get_settings
 from app.lib.db import SessionLocal
 from app.lib.sandbox import APP_DIR
@@ -53,7 +54,8 @@ Database (only if the app needs to save data):
 When done, briefly tell the user what you built."""
 
 
-def build_agent(sandbox: Sandbox, project_id: uuid.UUID, user_id: uuid.UUID):
+def build_agent(sandbox: Sandbox, project_id: uuid.UUID, user_id: uuid.UUID, run_id: uuid.UUID | None = None):
+    """With a run_id (chat runs in the worker): state is checkpointed per run and tool results deduped."""
     # Tools are defined inside build_agent so they know which project and user they belong to
 
     @tool
@@ -132,4 +134,6 @@ def build_agent(sandbox: Sandbox, project_id: uuid.UUID, user_id: uuid.UUID):
         system_prompt=SYSTEM_PROMPT,
         tools=[create_database, run_sql_migration, setup_auth, get_recipe],
         backend=E2BSandbox(sandbox=sandbox),
+        middleware=[ToolResultCache(run_id)] if run_id else (),
+        checkpointer=get_checkpointer() if run_id else None,
     )

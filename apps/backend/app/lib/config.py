@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import PostgresDsn
+from pydantic import PostgresDsn, RedisDsn
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     vercel_team_id: str = ""   # empty → personal account
 
     memory_model: str = "claude-haiku-4-5"
+
+    redis_url: RedisDsn = "redis://localhost:6379/0"
 
 
 @lru_cache

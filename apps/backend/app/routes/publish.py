@@ -1,3 +1,4 @@
+import json
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -5,12 +6,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.lib.auth import get_current_user
-from app.lib.background import run_in_background
 from app.lib.config import get_settings
 from app.lib.db import get_session
-from app.lib.publish import progress, publish
-from app.lib.workspace import run_locks
-from app.models import Deployment, User
+from app.lib.events import stream_key
+from app.lib.queue import ACTIVE, create_run
+from app.lib.redis import get_redis
+from app.models import Deployment, Run, User
 from app.routes.project import get_own_project
 
 router = APIRouter(prefix="/projects/{project_id}/publish", tags=["publish"])
@@ -25,12 +26,18 @@ async def start_publish(
         raise HTTPException(503, "Publishing is not configured")
     if not project.head_sha:
         raise HTTPException(400, "Nothing to publish yet. Build something first.")
-    if run_locks[project_id].locked() or project_id in progress:
-        raise HTTPException(409, "The agent is busy. Try again when it has finished.")
+    run = await create_run(db, project_id, user.id, "publish", {})  # 409 if busy (a double click too)
+    return {"status": "started", "run_id": str(run.id)}
 
-    progress[project_id] = "Starting…"  # set now, so a double click gets 409
-    run_in_background(publish(project_id, user.id))
-    return {"status": "started"}
+
+async def _latest_progress(run_id) -> str:
+    """The newest status text the worker wrote to the run's event stream."""
+    entries = await get_redis().xrevrange(stream_key(run_id), count=5)
+    for _, fields in entries:
+        event = json.loads(fields["data"])
+        if event.get("type") == "status" and event.get("text"):
+            return event["text"]
+    return "Starting…"  # queued, the worker hasn't picked it up yet
 
 
 @router.get("")
@@ -39,13 +46,16 @@ async def publish_status(
 ) -> dict:
     """The page polls this every 2s while publishing."""
     project = await get_own_project(project_id, user, db)
+    run_id = await db.scalar(
+        select(Run.id).where(Run.project_id == project_id, Run.kind == "publish", Run.status.in_(ACTIVE))
+    )
     latest = await db.scalar(
         select(Deployment).where(Deployment.project_id == project_id)
         .order_by(Deployment.created_at.desc()).limit(1)
     )
     return {
-        "publishing": project_id in progress,
-        "progress": progress.get(project_id),
+        "publishing": run_id is not None,
+        "progress": await _latest_progress(run_id) if run_id else None,
         "published_url": project.published_url,
         "has_changes": bool(project.head_sha) and project.head_sha != project.published_sha,
         "last_error": latest.error if latest and latest.status == "error" else None,

@@ -23,6 +23,7 @@ export type Msg = {
   content: string;
   steps?: string[];
   error?: string;
+  stopped?: boolean; // the user pressed Stop on this reply
 };
 
 export type PublishStatus = {

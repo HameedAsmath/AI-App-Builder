@@ -46,8 +46,11 @@ export function ProjectView() {
       files.onRunEnd();
       publish.refresh();
       // The agent may have changed the project (e.g. turned on login) → refresh it
-      api<Project>(`/projects/${id}`).then(setProject).catch(() => {});
+      api<Project>(`/projects/${id}`)
+        .then(setProject)
+        .catch(() => {});
     },
+    onReset: files.onRunEnd, // clear the live code view of the dead attempt
   });
 
   const sandbox = useSandbox(id, chat.busy);
@@ -82,10 +85,19 @@ export function ProjectView() {
 
   return (
     <div className="flex h-screen flex-col bg-background">
-      <TopBar project={project} previewUrl={sandbox.previewUrl} busy={chat.busy} publish={publish} />
+      <TopBar
+        project={project}
+        previewUrl={sandbox.previewUrl}
+        busy={chat.busy}
+        publish={publish}
+      />
 
       <div className="flex min-h-0 flex-1">
-        <section aria-label="Chat" style={{ width: chatWidth }} className="flex min-w-0 shrink-0 flex-col bg-sidebar/40">
+        <section
+          aria-label="Chat"
+          style={{ width: chatWidth }}
+          className="flex min-w-0 shrink-0 flex-col bg-sidebar/40"
+        >
           <ChatPanel
             messages={chat.messages}
             busy={chat.busy}
@@ -94,12 +106,23 @@ export function ProjectView() {
             status={chat.status}
             plan={chat.plan}
             onSend={sendMessage}
+            onStop={chat.canStop ? chat.stop : undefined}
+            stopping={chat.stopping}
+            connection={chat.connection}
           />
         </section>
 
-        <ResizeHandle width={chatWidth} min={320} max={640} onChange={setChatWidth} />
+        <ResizeHandle
+          width={chatWidth}
+          min={320}
+          max={640}
+          onChange={setChatWidth}
+        />
 
-        <section aria-label="Workspace" className="flex min-w-0 flex-1 flex-col">
+        <section
+          aria-label="Workspace"
+          className="flex min-w-0 flex-1 flex-col"
+        >
           <div className="flex h-11 shrink-0 items-center border-b px-2">
             <Tabs value={tab} onValueChange={(v) => changeTab(v as Tab)}>
               <TabsList>
@@ -111,7 +134,10 @@ export function ProjectView() {
                   <CodeIcon />
                   Code
                   {files.live && (
-                    <span className="size-1.5 animate-pulse rounded-full bg-violet-500" aria-label="Agent is writing code" />
+                    <span
+                      className="size-1.5 animate-pulse rounded-full bg-violet-500"
+                      aria-label="Agent is writing code"
+                    />
                   )}
                 </TabsTrigger>
               </TabsList>

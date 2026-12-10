@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { AlertCircleIcon, ArrowDownIcon, SparklesIcon } from "lucide-react";
+import { AlertCircleIcon, ArrowDownIcon, CircleStopIcon, HistoryIcon, SparklesIcon, WifiOffIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -12,6 +12,7 @@ import { ChatInput } from "./chat-input";
 import { Markdown } from "./markdown";
 import { PlanCard } from "./plan-card";
 import { StepsTimeline } from "./steps-timeline";
+import type { Connection } from "./use-chat";
 
 type Props = {
   messages: Msg[] | null;
@@ -21,6 +22,9 @@ type Props = {
   status: string;
   plan: Todo[];
   onSend: (text: string) => void;
+  onStop?: () => void;
+  stopping?: boolean;
+  connection?: Connection;
 };
 
 function Message({ msg, live }: { msg: Msg; live: boolean }) {
@@ -37,7 +41,7 @@ function Message({ msg, live }: { msg: Msg; live: boolean }) {
     );
   }
 
-  const thinking = live && !msg.content && !msg.steps?.length && !msg.error;
+  const thinking = live && !msg.content && !msg.steps?.length && !msg.error && !msg.stopped;
   return (
     <motion.div
       initial={{ opacity: 0, y: 6 }}
@@ -63,6 +67,16 @@ function Message({ msg, live }: { msg: Msg; live: boolean }) {
         ) : (
           msg.content && <Markdown text={msg.content} />
         )}
+        {msg.stopped && (
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="mt-2 inline-flex items-center gap-1.5 rounded-full border bg-muted/50 px-2.5 py-1 text-xs text-muted-foreground"
+          >
+            <CircleStopIcon className="size-3.5" />
+            Stopped · changes made so far were saved
+          </motion.div>
+        )}
         {msg.error && (
           <div role="alert" className="mt-2 flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
             <AlertCircleIcon className="mt-px size-3.5 shrink-0" />
@@ -74,7 +88,55 @@ function Message({ msg, live }: { msg: Msg; live: boolean }) {
   );
 }
 
-export function ChatPanel({ messages, busy, waking, publishing, status, plan, onSend }: Props) {
+/** Small pill above the input: connection dropped, or re-attached to a running reply. */
+function ConnectionPill({ connection }: { connection?: Connection }) {
+  const show = connection === "reconnecting" || connection === "resumed";
+  return (
+    <AnimatePresence>
+      {show && (
+        <motion.div
+          key={connection}
+          initial={{ opacity: 0, y: 4, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -4, scale: 0.96 }}
+          transition={{ duration: 0.2 }}
+          role="status"
+          className={`mb-2 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
+            connection === "reconnecting"
+              ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+              : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+          }`}
+        >
+          {connection === "reconnecting" ? (
+            <>
+              <WifiOffIcon className="size-3.5" />
+              Reconnecting… the agent keeps working
+              <span className="size-1.5 animate-ping rounded-full bg-amber-500" />
+            </>
+          ) : (
+            <>
+              <HistoryIcon className="size-3.5" />
+              Picked up where you left off
+            </>
+          )}
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+export function ChatPanel({
+  messages,
+  busy,
+  waking,
+  publishing,
+  status,
+  plan,
+  onSend,
+  onStop,
+  stopping,
+  connection,
+}: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
 
@@ -147,6 +209,7 @@ export function ChatPanel({ messages, busy, waking, publishing, status, plan, on
       </div>
 
       <div className="border-t bg-background/60 px-3 pt-2 pb-3">
+        <ConnectionPill connection={connection} />
         <PlanCard todos={plan} visible={busy} />
         <AnimatePresence>
           {busy && status && (
@@ -167,6 +230,8 @@ export function ChatPanel({ messages, busy, waking, publishing, status, plan, on
           placeholder={placeholder}
           showSuggestions={messages?.length === 0 && !disabled}
           onSend={onSend}
+          onStop={busy ? onStop : undefined}
+          stopping={stopping}
         />
       </div>
     </div>
