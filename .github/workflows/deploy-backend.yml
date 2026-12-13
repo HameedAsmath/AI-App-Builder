@@ -1,0 +1,59 @@
+# Push to main → check the backend → deploy it to the VPS.
+# (The frontend deploys itself: Vercel builds every push to main.)
+name: Deploy backend
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/backend/**"
+      - "deploy/**"
+      - ".github/workflows/deploy-backend.yml"
+  workflow_dispatch: # "Run workflow" button, to redeploy by hand
+
+# One deploy at a time; a newer push waits instead of cancelling a deploy halfway
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  VPS_HOST: 104.207.84.128
+  VPS_USER: hameed
+  # The server's public host key (not a secret): stops a fake server from receiving the deploy
+  VPS_KNOWN_HOST: "104.207.84.128 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE/kmIoIG3pV2suBrwXmOl8OtkBSTkTf6lr5lyJPVofU"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install dependencies (exactly as locked)
+        run: uv sync --locked --no-dev
+      - name: Code compiles
+        run: uv run python -m compileall -q app migrations
+      - name: Docker image builds
+        run: docker build -q -t loveable-backend:ci .
+
+  deploy:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Deploy over SSH
+        env:
+          SSH_KEY: ${{ secrets.VPS_DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$VPS_KNOWN_HOST" > ~/.ssh/known_hosts
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # The key can only run the deploy (forced command on the server), nothing else
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            "$VPS_USER@$VPS_HOST"
