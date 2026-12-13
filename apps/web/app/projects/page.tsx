@@ -10,7 +10,7 @@ import { Logo } from "@/components/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { nameFromPrompt, savePendingPrompt } from "@/lib/pending-prompt";
 import type { Project } from "@/lib/types";
 
@@ -23,11 +23,21 @@ export default function ProjectsPage() {
   const router = useRouter();
   const [projects, setProjects] = useState<Project[] | null>(null);
 
-  // Load projects; if not logged in, the API returns 401 → go to login
+  // Load projects. proxy.ts already sent logged-out visitors to /login before this page rendered.
   useEffect(() => {
     api<Project[]>("/projects")
       .then(setProjects)
-      .catch(() => router.push("/login"));
+      .catch(async (err) => {
+        if (err instanceof ApiError && err.status === 401) {
+          // The cookie looked valid but the API rejected it: clear it first, or the proxy
+          // would send /login straight back here (a redirect loop)
+          await api("/auth/logout", { method: "POST" }).catch(() => {});
+          router.replace("/login");
+        } else {
+          setProjects([]);
+          toast.error("Could not load your projects. Please refresh.");
+        }
+      });
   }, [router]);
 
   async function createProject(name: string) {
@@ -65,7 +75,7 @@ export default function ProjectsPage() {
 
   async function logout() {
     await api("/auth/logout", { method: "POST" }).catch(() => {});
-    router.push("/login");
+    router.replace("/login"); // replace: Back shouldn't return to a page that needs login
   }
 
   const live = projects?.filter((p) => p.published_url).length ?? 0;

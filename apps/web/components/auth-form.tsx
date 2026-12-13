@@ -29,7 +29,7 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
           password: form.get("password"),
         }),
       });
-      router.push("/projects");
+      router.replace("/projects"); // Back shouldn't return to the login form
     } catch (err) {
       setError((err as Error).message);
     } finally {

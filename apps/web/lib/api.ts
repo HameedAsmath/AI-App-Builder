@@ -1,3 +1,13 @@
+/** An API error that keeps the HTTP status (e.g. 401 = not logged in). */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+  ) {
+    super(message);
+  }
+}
+
 export async function api<T = void>(
   path: string,
   options: RequestInit = {},
@@ -9,8 +19,9 @@ export async function api<T = void>(
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(
+    throw new ApiError(
       typeof body.detail === "string" ? body.detail : "Something went wrong",
+      res.status,
     );
   }
 
