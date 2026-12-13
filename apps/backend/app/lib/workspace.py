@@ -3,7 +3,7 @@ import asyncio
 import uuid
 
 from e2b import CommandExitException, Sandbox
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from app.lib.db import SessionLocal
 from app.lib.redis import get_redis
@@ -47,15 +47,30 @@ def _restore(sb: Sandbox, bundle: bytes, sha: str, env: str | None) -> None:
         sb.files.write(f"{APP_DIR}/.env.local", env)
 
 
-def _commit_and_bundle(sb: Sandbox, message: str) -> tuple[str, bytes] | None:
-    """Commit all changes and pack the repo into one file. None if nothing changed."""
+def _is_ahead_of(sb: Sandbox, saved_sha: str) -> bool:
+    """True if the sandbox has the saved commit plus newer, not-yet-uploaded commits."""
+    try:
+        _sh(sb, f"git merge-base --is-ancestor {saved_sha} HEAD")
+        return True
+    except CommandExitException:
+        return False  # saved commit unknown here (fresh sandbox) or history diverged
+
+
+def _commit_and_bundle(sb: Sandbox, message: str, saved_sha: str | None) -> tuple[str, bytes] | None:
+    """Commit all changes and pack the repo into one file. None if there's nothing new to save.
+
+    "New" also covers a commit that's already made but was never uploaded: a save interrupted
+    between `git commit` and the upload (worker restart) leaves a clean tree with a newer HEAD."""
     _ensure_repo(sb)
-    if not _sh(sb, "git status --porcelain"):
-        return None
-    msg_file = "/home/user/.loveable_commit_msg"   # our own file, not shared /tmp
-    sb.files.write(msg_file, message)              # via file: no quoting problems
-    _sh(sb, f"{GIT} add -A && {GIT} commit -q -F {msg_file} && rm -f {msg_file}")
+    if _sh(sb, "git status --porcelain"):
+        msg_file = "/home/user/.loveable_commit_msg"   # our own file, not shared /tmp
+        sb.files.write(msg_file, message)              # via file: no quoting problems
+        _sh(sb, f"{GIT} add -A && {GIT} commit -q -F {msg_file} && rm -f {msg_file}")
     sha = _sh(sb, "git rev-parse HEAD")
+    if sha == saved_sha:
+        return None                                    # already saved
+    if saved_sha is None and _sh(sb, "git rev-list --count HEAD") == "1":
+        return None                                    # still the untouched starter app
     _sh(sb, f"git bundle create -q {BUNDLE} --all")
     return sha, bytes(sb.files.read(BUNDLE, format="bytes"))
 
@@ -82,7 +97,11 @@ async def ensure_workspace(project_id: uuid.UUID) -> Sandbox:
         sb = await get_sandbox(project.sandbox_id)
 
         if project.head_sha:
-            if await asyncio.to_thread(_head, sb) != project.head_sha:  # new or out-of-sync sandbox
+            head = await asyncio.to_thread(_head, sb)
+            if head != project.head_sha and not (
+                # Ahead = an interrupted save's commit: keep it (the next save uploads it), don't wipe it
+                head and await asyncio.to_thread(_is_ahead_of, sb, project.head_sha)
+            ):  # new or out-of-sync sandbox
                 bundle = await asyncio.to_thread(get_bundle, project_id)
                 if bundle is None:
                     # Never continue on the starter app: the next save would overwrite the real history
@@ -107,7 +126,9 @@ async def ensure_workspace(project_id: uuid.UUID) -> Sandbox:
 
 async def save_workspace(project_id: uuid.UUID, sb: Sandbox, message: str) -> str | None:
     """Commit the agent's changes and save them to R2. Returns the new commit sha."""
-    result = await asyncio.to_thread(_commit_and_bundle, sb, message[:200])
+    async with SessionLocal() as db:
+        saved_sha = await db.scalar(select(Project.head_sha).where(Project.id == project_id))
+    result = await asyncio.to_thread(_commit_and_bundle, sb, message[:200], saved_sha)
     if not result:
         return None
     sha, bundle = result

@@ -5,6 +5,7 @@ import shlex
 import uuid
 
 from e2b import Sandbox
+from e2b.exceptions import FileNotFoundException
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,9 +43,10 @@ def _safe_path(path: str) -> str:
 
 
 def _list_files(sb: Sandbox) -> list[dict]:
-    # Tracked + new files, respecting .gitignore (so node_modules, .next and .env.local never show)
+    # Tracked + new files, respecting .gitignore (so node_modules, .next and .env.local never show).
+    # Tracked files the agent just deleted are still in git's index: stat skips them ("|| true").
     out = sb.commands.run(
-        "git ls-files -z --cached --others --exclude-standard | xargs -0 -r stat -c '%s %n'",
+        "git ls-files -z --cached --others --exclude-standard | xargs -0 -r stat -c '%s %n' 2>/dev/null || true",
         cwd=APP_DIR, timeout=60,
     ).stdout
     files = []
@@ -63,7 +65,10 @@ def _read_file(sb: Sandbox, path: str) -> bytes | None:
         return None
     if int(size) > MAX_BYTES:
         raise HTTPException(413, "File is too large to show")
-    return bytes(sb.files.read(f"{APP_DIR}/{path}", format="bytes"))
+    try:
+        return bytes(sb.files.read(f"{APP_DIR}/{path}", format="bytes"))
+    except FileNotFoundException:
+        return None  # the agent deleted it between the size check and the read
 
 
 @router.get("")

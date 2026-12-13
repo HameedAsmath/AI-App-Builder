@@ -158,7 +158,12 @@ async def run_chat(run: Claimed) -> str:
     # Saving is never cancelled: partial work is kept after Stop or an error
     async for event in finish_run(run.project_id, history, run.user_id, result):
         await emit(run.id, event)
-    return "cancelled" if stopped else "done"
+    if stopped:
+        return "cancelled"
+    if error := result.get("error"):
+        await _set(run.id, error=error)  # files were still saved above; this is for finding failures
+        return "failed"
+    return "done"
 
 
 # --- publish ---

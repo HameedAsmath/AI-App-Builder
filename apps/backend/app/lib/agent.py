@@ -54,6 +54,21 @@ Database (only if the app needs to save data):
 When done, briefly tell the user what you built."""
 
 
+SUPABASE_DOWN = "Could not reach Supabase (network error). Wait a few seconds, then call this tool again."
+RECONNECT = ("Supabase rejected the saved login. Tell the user to click 'Connect Supabase' again, "
+             "then send their message again.")
+
+
+async def _supabase_token(user_id: uuid.UUID) -> tuple[str | None, str]:
+    """(token, problem). A network error must not crash the whole run: the agent reads the problem instead."""
+    try:
+        return await get_access_token(user_id), ""
+    except httpx.HTTPStatusError:
+        return None, RECONNECT          # refresh token revoked or expired
+    except httpx.HTTPError:
+        return None, SUPABASE_DOWN      # timeout, DNS, connection reset…
+
+
 def build_agent(sandbox: Sandbox, project_id: uuid.UUID, user_id: uuid.UUID, run_id: uuid.UUID | None = None):
     """With a run_id (chat runs in the worker): state is checkpointed per run and tool results deduped."""
     # Tools are defined inside build_agent so they know which project and user they belong to
@@ -61,7 +76,9 @@ def build_agent(sandbox: Sandbox, project_id: uuid.UUID, user_id: uuid.UUID, run
     @tool
     async def create_database() -> str:
         """Create the app's Supabase database (only once) and write its URL and publishable key to .env.local. Takes 1-3 minutes."""
-        token = await get_access_token(user_id)
+        token, problem = await _supabase_token(user_id)
+        if problem:
+            return problem
         if not token:
             return "Supabase is not connected. Ask the user to click 'Connect Supabase' and then send their message again."
         try:
@@ -88,7 +105,9 @@ def build_agent(sandbox: Sandbox, project_id: uuid.UUID, user_id: uuid.UUID, run
     @tool
     async def run_sql_migration(name: str, sql: str) -> str:
         """Apply a SQL migration (tables, RLS policies) to the app's database. Call create_database first. name is short snake_case, e.g. create_todos."""
-        token = await get_access_token(user_id)
+        token, problem = await _supabase_token(user_id)
+        if problem:
+            return problem
         async with SessionLocal() as db:
             project = await db.get(Project, project_id)
         if not token or not project.supabase_ref:
@@ -98,12 +117,16 @@ def build_agent(sandbox: Sandbox, project_id: uuid.UUID, user_id: uuid.UUID, run
             return f"Migration '{name}' applied."
         except httpx.HTTPStatusError as e:
             return f"Migration failed: {e.response.text}"  # the agent reads this and fixes its SQL
+        except httpx.HTTPError:
+            return SUPABASE_DOWN
 
 
     @tool
     async def setup_auth() -> str:
         """Turn on email + password login for this app. Only call when the user wants login/accounts. Returns the guide to follow."""
-        token = await get_access_token(user_id)
+        token, problem = await _supabase_token(user_id)
+        if problem:
+            return problem
         async with SessionLocal() as db:
             project = await db.get(Project, project_id)
         if not token or not project.supabase_ref:
@@ -115,6 +138,8 @@ def build_agent(sandbox: Sandbox, project_id: uuid.UUID, user_id: uuid.UUID, run
                 return ("Supabase did not allow changing login settings. Tell the user to click "
                         "'Connect Supabase' again to grant permission, then ask again.")
             return f"Could not enable login: {e.response.text}"
+        except httpx.HTTPError:
+            return SUPABASE_DOWN
         async with SessionLocal() as db:
             await db.execute(update(Project).where(Project.id == project_id).values(auth_enabled=True))
             await db.commit()

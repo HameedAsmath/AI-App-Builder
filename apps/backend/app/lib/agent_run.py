@@ -183,8 +183,9 @@ async def run_agent(
                             yield {"type": "step", "text": label}
                             yield {"type": "status", "text": f"{label}…"}
 
-    except Exception:
+    except Exception as e:
         logger.exception("Agent failed")
+        result["error"] = f"{type(e).__name__}: {e}"[:500]  # the runner marks the run "failed"
         yield {"type": "error", "message": "Agent failed"}
     finally:
         result["reply"] = reply  # also runs when Stop cancels us mid-stream

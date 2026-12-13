@@ -50,7 +50,7 @@ def authorize_url(state: str, challenge: str) -> str:
 
 async def _token_request(data: dict) -> dict:
     s = get_settings()
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(timeout=30) as client:  # default 5s is too tight for slow networks
         res = await client.post(
             f"{API}/v1/oauth/token",
             data=data,  # form-encoded
