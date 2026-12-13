@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { Allow, parse } from "partial-json";
+import { completePath, partialArgs } from "./stream-args";
 
 import { api } from "@/lib/api";
 import type { FileContent, FileEntry } from "@/lib/types";
@@ -33,7 +33,7 @@ export function useFiles(id: string, onLiveFile: (path: string) => void) {
   const [fresh, setFresh] = useState<string[]>([]); // new files, highlighted for a moment
 
   // Streaming buffers per tool-call index; UI updates are batched per animation frame
-  const buffers = useRef(new Map<number, { tool: string; args: string }>());
+  const buffers = useRef(new Map<number, { tool: string; args: string; path?: string }>());
   const pending = useRef<LiveFile | null>(null);
   const frame = useRef<number | null>(null);
   const known = useRef(new Set<string>());
@@ -104,18 +104,16 @@ export function useFiles(id: string, onLiveFile: (path: string) => void) {
     if (!buf) return;
     buf.args += chunk;
 
-    let args: { file_path?: string; content?: string; new_string?: string };
-    try {
-      args = parse(buf.args, Allow.ALL) ?? {};
-    } catch {
-      return; // not parseable yet
+    if (!buf.path) {
+      const fullPath = completePath(buf.args); // wait for the whole path, never a half one
+      if (!fullPath) return;
+      buf.path = relative(fullPath);
     }
-    if (!args.file_path) return;
-    const path = relative(args.file_path);
-    if (isPrivate(path)) return;
+    if (isPrivate(buf.path)) return;
 
+    const args = partialArgs(buf.args);
     pending.current = {
-      path,
+      path: buf.path,
       tool: buf.tool,
       text: buf.tool === "write_file" ? (args.content ?? "") : (args.new_string ?? ""),
     };
