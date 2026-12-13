@@ -1,0 +1,74 @@
+# Loveable backend: API + worker + Redis (+ a one-off migrate step).
+# Needs the infra stack running first (Caddy + Postgres).
+#   cd deploy/loveable && docker compose up -d --build
+name: loveable-prod
+
+x-backend: &backend
+  build: ../../apps/backend
+  image: loveable-backend
+  restart: unless-stopped
+  env_file: .env.backend              # app secrets (copy of apps/backend/.env, edited for prod)
+  environment:                        # these win over .env.backend
+    ENVIRONMENT: ${ENVIRONMENT:-production}
+    DEBUG: "false"
+    DATABASE_URL: postgresql+asyncpg://loveable:${DB_PASSWORD:?set DB_PASSWORD in deploy/loveable/.env}@postgres:5432/loveable
+    REDIS_URL: redis://redis:6379/0
+
+services:
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    networks: [default, db]
+    mem_limit: 256m
+
+  api:
+    <<: *backend
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    networks:
+      default:
+      db:
+      web:
+        aliases: [loveable-api]       # Caddy proxies to this name
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    networks: [default, db]
+    mem_limit: 1g
+    stop_grace_period: 40s            # time to save "Work in progress" before it's killed
+
+  redis:
+    image: redis:8
+    restart: unless-stopped
+    # AOF keeps run events and locks across restarts; never evict (locks must not vanish)
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_data:/data
+    networks: [default]
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+networks:
+  web:
+    external: true
+  db:
+    external: true
+
+volumes:
+  redis_data:

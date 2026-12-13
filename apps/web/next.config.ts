@@ -6,7 +6,8 @@ const nextConfig: NextConfig = {
     return [
       {
         source: "/api/:path*",
-        destination: "http://localhost:8000/api/:path*",
+        // Vercel: set API_URL=https://api.loveable.asmath.online
+        destination: `${process.env.API_URL ?? "http://localhost:8000"}/api/:path*`,
       },
     ];
   },

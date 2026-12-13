@@ -1,0 +1,5 @@
+{$LOVEABLE_DOMAIN} {
+	encode zstd gzip
+	# "loveable-api" is the API container's alias on the "web" network
+	reverse_proxy loveable-api:8000
+}
